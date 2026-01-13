@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -62,7 +64,7 @@ if err!=nil{
 }
 todoItem,err:=pgx.CollectOneRow(rows,pgx.RowToStructByName[todo.Todo])
 if err!=nil{
-	return nil,fmt.Errorf("failed to collect row from table:todos for user_id=%s title=%s: %w",userID,payload,err)
+	return nil,fmt.Errorf("failed to collect row from table:todos for user_id=%s title=%s: %w",userID,payload.Title,err)
 
 }
 return &todoItem,nil
@@ -165,33 +167,6 @@ func(r *TodoRepository) CheckTodoExists(ctx context.Context,userID string,todoID
 	return &todoItem, nil
 }
 
-func(r *TodoRepository) GetTodos(ctx context.Context,userID string,query*todo.GetTodosQuery)(*model.PaginatedResponse[todo.PopulatedTodo],error){
-	stmt := `
-		SELECT
-			*
-		FROM
-			todos
-		WHERE
-			id=@id
-			AND user_id=@user_id
-	`
-
-	rows, err := r.server.DB.Pool.Query(ctx, stmt, pgx.NamedArgs{
-		"id":      todoID,
-		"user_id": userID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to check if todo exists for todo_id=%s user_id=%s: %w", todoID.String(), userID, err)
-	}
-
-	todoItem, err := pgx.CollectOneRow(rows, pgx.RowToStructByName[todo.Todo])
-	if err != nil {
-		return nil, fmt.Errorf("failed to collect row from table:todos for todo_id=%s user_id=%s: %w", todoID.String(), userID, err)
-	}
-
-	return &todoItem, nil
-}
-
 func (r *TodoRepository) GetTodos(ctx context.Context, userID string, query *todo.GetTodosQuery) (*model.PaginatedResponse[todo.PopulatedTodo], error) {
 	stmt := `
 	SELECT
@@ -256,6 +231,7 @@ if query.Status!=nil{
 }
 if query.Priority!=nil{
 	conditions=append(conditions,"t.priority=@priority")
+	args["priority"]=*query.Priority
 }
 if query.CategoryID!=nil{
 	conditions=append(conditions,"t.category_id=@category_id")
@@ -264,11 +240,10 @@ if query.CategoryID!=nil{
 if query.ParentTodoID!=nil{
 	conditions=append(conditions,"t.parent_todo_id=@parent_todo_id")
 	args["parent_todo_id"]=*query.ParentTodoID
+} else {
+	// By default, only show root todos (no parent)
+	conditions = append(conditions, "t.parent_todo_id IS NULL")
 }
-else{
-		// By default, only show root todos (no parent)
-		conditions = append(conditions, "t.parent_todo_id IS NULL")
-	}
 
 	
 	if query.DueFrom != nil {
@@ -276,9 +251,9 @@ else{
 		args["due_from"] = *query.DueFrom
 	}
 
-	if query.DueTo != nil {
+	if query.DueTO != nil {
 		conditions = append(conditions, "t.due_date <= @due_to")
-		args["due_to"] = *query.DueTo
+		args["due_to"] = *query.DueTO
 	}
 
 	if query.Overdue != nil && *query.Overdue {
@@ -291,11 +266,6 @@ else{
 		} else {
 			conditions = append(conditions, "t.status != 'completed'")
 		}
-	}
-
-	if query.Search != nil {
-		conditions = append(conditions, "(t.title ILIKE @search OR t.description ILIKE @search)")
-		args["search"] = "%" + *query.Search + "%"
 	}
 
 	if len(conditions) > 0 {
